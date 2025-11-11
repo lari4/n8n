@@ -488,3 +488,546 @@ This document describes the various agent pipelines and workflows used in n8n's 
 
 ---
 
+## RAG (Retrieval-Augmented Generation) Pipeline
+
+**Purpose**: Implements document-based question answering by retrieving relevant context and generating answers using that context.
+
+**Location**: `packages/@n8n/nodes-langchain/nodes/chains/ChainRetrievalQA/`
+
+**Key Components**:
+- Vector Store for document storage
+- Embeddings model for similarity search
+- Document Loader for processing files
+- Text Splitter for chunking
+- LLM for answer generation
+
+### Pipeline Flow
+
+```
+┌─────────────────────────────────────────────────────────────────────┐
+│                   DOCUMENT INGESTION PHASE                           │
+│                                                                      │
+│  ┌────────────────────────────────────────────────────────────────┐ │
+│  │ INPUT: Documents (PDF, CSV, JSON, etc.)                        │ │
+│  └──────────────────┬─────────────────────────────────────────────┘ │
+│                     │                                                │
+│                     ▼                                                │
+│  ┌────────────────────────────────────────────────────────────────┐ │
+│  │ Document Loader Node                                           │ │
+│  │ - Configured with dataType: 'binary' for files                 │ │
+│  │ - Processes PDF, DOCX, CSV, JSON, etc.                         │ │
+│  │ - Extracts text content                                        │ │
+│  │                                                                │ │
+│  │ Output: Raw text from documents                                │ │
+│  └──────────────────┬─────────────────────────────────────────────┘ │
+│                     │                                                │
+│                     ▼                                                │
+│  ┌────────────────────────────────────────────────────────────────┐ │
+│  │ Text Splitter Node [ai_textSplitter connection]                │ │
+│  │ - Connected to Document Loader                                 │ │
+│  │ - Chunks text into manageable pieces                           │ │
+│  │ - Configuration:                                               │ │
+│  │   * chunkSize: 1000 tokens                                     │ │
+│  │   * chunkOverlap: 200 tokens                                   │ │
+│  │                                                                │ │
+│  │ Output: Array of text chunks with metadata                     │ │
+│  └──────────────────┬─────────────────────────────────────────────┘ │
+│                     │                                                │
+│                     ▼                                                │
+│  ┌────────────────────────────────────────────────────────────────┐ │
+│  │ Embeddings Model [ai_embedding connection]                     │ │
+│  │ - OpenAI Embeddings / Other embedding models                   │ │
+│  │ - Connected to Vector Store                                    │ │
+│  │ - Converts text chunks to vector embeddings                    │ │
+│  │                                                                │ │
+│  │ Output: Vector representations of text chunks                  │ │
+│  └──────────────────┬─────────────────────────────────────────────┘ │
+│                     │                                                │
+│                     ▼                                                │
+│  ┌────────────────────────────────────────────────────────────────┐ │
+│  │ Vector Store Node (Insert Mode)                                │ │
+│  │ - Receives chunks via [ai_document] connection                 │ │
+│  │ - Receives embedding capability via [ai_embedding]             │ │
+│  │ - Stores vectors with metadata                                 │ │
+│  │ - Supports: Pinecone, Supabase, Qdrant, etc.                   │ │
+│  │                                                                │ │
+│  │ Stored Data:                                                   │ │
+│  │ - Vector embeddings                                            │ │
+│  │ - Original text chunks                                         │ │
+│  │ - Metadata (source, page, etc.)                                │ │
+│  └────────────────────────────────────────────────────────────────┘ │
+└─────────────────────────────────────────────────────────────────────┘
+
+┌─────────────────────────────────────────────────────────────────────┐
+│                    QUERY/RETRIEVAL PHASE                             │
+│                                                                      │
+│  ┌────────────────────────────────────────────────────────────────┐ │
+│  │ INPUT: User Question                                           │ │
+│  │ "What are the key features of the product?"                    │ │
+│  └──────────────────┬─────────────────────────────────────────────┘ │
+│                     │                                                │
+│                     ▼                                                │
+│  ┌────────────────────────────────────────────────────────────────┐ │
+│  │ Embeddings Model                                               │ │
+│  │ - Converts question to vector embedding                        │ │
+│  │ - Same model used for document ingestion                       │ │
+│  │                                                                │ │
+│  │ Output: Question vector                                        │ │
+│  └──────────────────┬─────────────────────────────────────────────┘ │
+│                     │                                                │
+│                     ▼                                                │
+│  ┌────────────────────────────────────────────────────────────────┐ │
+│  │ Vector Store (Retrieval Mode)                                  │ │
+│  │ - Performs similarity search                                   │ │
+│  │ - Finds top K most relevant chunks (e.g., K=5)                 │ │
+│  │ - Uses cosine similarity or other distance metrics             │ │
+│  │                                                                │ │
+│  │ Output: Top 5 relevant text chunks                             │ │
+│  │ [                                                              │ │
+│  │   {                                                            │ │
+│  │     text: "The product features include...",                   │ │
+│  │     score: 0.92,                                               │ │
+│  │     metadata: { source: "manual.pdf", page: 3 }                │ │
+│  │   },                                                           │ │
+│  │   ...                                                          │ │
+│  │ ]                                                              │ │
+│  └──────────────────┬─────────────────────────────────────────────┘ │
+│                     │                                                │
+│                     ▼                                                │
+│  ┌────────────────────────────────────────────────────────────────┐ │
+│  │ Context Assembly                                               │ │
+│  │ - Combines retrieved chunks into context string               │ │
+│  │ - Preserves source metadata                                    │ │
+│  │                                                                │ │
+│  │ Context: "The product features include... [from manual.pdf]"   │ │
+│  └──────────────────┬─────────────────────────────────────────────┘ │
+│                     │                                                │
+│                     ▼                                                │
+│  ┌────────────────────────────────────────────────────────────────┐ │
+│  │ Retrieval QA Chain                                             │ │
+│  │ ┌────────────────────────────────────────────────────────────┐ │ │
+│  │ │ System Prompt:                                             │ │ │
+│  │ │ "You are an assistant for question-answering tasks.        │ │ │
+│  │ │  Use the following pieces of retrieved context to answer   │ │ │
+│  │ │  the question. If you don't know the answer, just say      │ │ │
+│  │ │  that you don't know, don't try to make up an answer.      │ │ │
+│  │ │  ----------------                                           │ │ │
+│  │ │  Context: {context}"                                        │ │ │
+│  │ └────────────────────────────────────────────────────────────┘ │ │
+│  │                                                                │ │
+│  │ LLM receives:                                                  │ │
+│  │ - System prompt with context                                   │ │
+│  │ - User question                                                │ │
+│  │                                                                │ │
+│  │ LLM generates answer based on retrieved context                │ │
+│  └──────────────────┬─────────────────────────────────────────────┘ │
+│                     │                                                │
+│                     ▼                                                │
+│  ┌────────────────────────────────────────────────────────────────┐ │
+│  │ OUTPUT: Generated Answer                                       │ │
+│  │ "The key features of the product include AI-powered            │ │
+│  │  automation, multi-platform integration, and real-time         │ │
+│  │  analytics, as documented in the product manual."              │ │
+│  └────────────────────────────────────────────────────────────────┘ │
+└─────────────────────────────────────────────────────────────────────┘
+```
+
+### Connection Pattern
+
+**Critical RAG Workflow Pattern**:
+
+```
+Main data flow:
+  Data Source → Vector Store [main connection]
+
+AI capability connections:
+  Text Splitter → Document Loader [ai_textSplitter]
+  Document Loader → Vector Store [ai_document]
+  Embeddings Model → Vector Store [ai_embedding]
+```
+
+### Data Flow Summary
+
+**Ingestion Phase**:
+1. **Documents** → Document Loader (extracts text)
+2. **Text Splitter** → Chunks text via [ai_textSplitter] connection
+3. **Embeddings Model** → Generates vectors via [ai_embedding] connection
+4. **Vector Store** → Stores embeddings with text and metadata
+
+**Query Phase**:
+1. **User Question** → Convert to vector embedding
+2. **Vector Store** → Similarity search for relevant chunks
+3. **Context Assembly** → Combine retrieved chunks
+4. **Retrieval QA Chain** → Generate answer using context
+5. **Output** → Return answer to user
+
+### Key Prompts Used
+
+- **Retrieval QA System Prompt**: Instructs LLM to answer based on retrieved context, admits when answer is unknown
+
+---
+
+## Multi-Agent Orchestration Pipeline
+
+**Purpose**: Coordinates multiple specialized AI agents working together to complete complex tasks. Each agent has specific capabilities and can call other agents as tools.
+
+**Location**: Throughout `packages/@n8n/nodes-langchain/nodes/agents/`
+
+**Key Components**:
+- Main Orchestrator Agent
+- Specialized Sub-agents (AI Agent Tool nodes)
+- Shared Memory (optional)
+- Tool connections between agents
+
+### Pipeline Flow
+
+```
+┌─────────────────────────────────────────────────────────────────────┐
+│                      USER REQUEST                                    │
+│  "Research AI trends, fact-check findings, and create a report"      │
+└───────────────────────────────┬─────────────────────────────────────┘
+                                │
+                                ▼
+┌─────────────────────────────────────────────────────────────────────┐
+│              ORCHESTRATOR AGENT (Main Agent)                         │
+│  ┌────────────────────────────────────────────────────────────────┐ │
+│  │ System Message:                                                │ │
+│  │ "You are an orchestrator coordinating AI tasks to research     │ │
+│  │  topics and generate reports.                                  │ │
+│  │                                                                │ │
+│  │  Your task is to:                                              │ │
+│  │  1. Call the Research Agent Tool to gather information         │ │
+│  │  2. Call the Fact-Check Agent Tool to verify findings          │ │
+│  │     (require 2+ sources)                                       │ │
+│  │  3. Call the Report Writer Agent Tool to create a report       │ │
+│  │     under 1,000 words                                          │ │
+│  │  4. Return ONLY the final result"                              │ │
+│  │                                                                │ │
+│  │ Text: "The research topic is: {{ $json.researchTopic }}"       │ │
+│  │                                                                │ │
+│  │ Available Tools:                                               │ │
+│  │ - Research Agent Tool                                          │ │
+│  │ - Fact-Check Agent Tool                                        │ │
+│  │ - Report Writer Agent Tool                                     │ │
+│  └────────────────────────────────────────────────────────────────┘ │
+└───────────────────────────────┬─────────────────────────────────────┘
+                                │
+              ┌─────────────────┴─────────────────┐
+              │                                   │
+              ▼                                   ▼
+┌──────────────────────────────┐  ┌──────────────────────────────────┐
+│ STEP 1: Research Phase       │  │ Orchestrator decides to call     │
+│                              │  │ Research Agent Tool first        │
+└──────────────┬───────────────┘  └──────────────────────────────────┘
+               │
+               ▼
+┌─────────────────────────────────────────────────────────────────────┐
+│              RESEARCH AGENT TOOL (Sub-agent)                         │
+│  ┌────────────────────────────────────────────────────────────────┐ │
+│  │ System Message:                                                │ │
+│  │ "You are a research specialist. Gather recent, credible        │ │
+│  │  information about the topic using available tools."           │ │
+│  │                                                                │ │
+│  │ Text: "Research this: {{ $fromAI('topic') }}"                  │ │
+│  │                                                                │ │
+│  │ Tools available:                                               │ │
+│  │ - Web Search Tool                                              │ │
+│  │ - HTTP Request Tool (APIs)                                     │ │
+│  │                                                                │ │
+│  │ Agent process:                                                 │ │
+│  │ 1. Receives topic from orchestrator via $fromAI               │ │
+│  │ 2. Uses web search to find recent articles                     │ │
+│  │ 3. Extracts key information                                    │ │
+│  │ 4. Returns structured research findings                        │ │
+│  └────────────────────────────────────────────────────────────────┘ │
+│                                                                      │
+│  Output to Orchestrator:                                             │
+│  {                                                                   │
+│    "findings": [                                                     │
+│      { "source": "TechCrunch", "fact": "AI adoption up 45%..." },   │
+│      { "source": "MIT Review", "fact": "New models improve..." }    │
+│    ]                                                                 │
+│  }                                                                   │
+└───────────────────────────────┬─────────────────────────────────────┘
+                                │
+                                ▼
+┌─────────────────────────────────────────────────────────────────────┐
+│ STEP 2: Fact-Checking Phase                                         │
+│                                                                      │
+│  Orchestrator receives research findings and decides to verify them  │
+└───────────────────────────────┬─────────────────────────────────────┘
+                                │
+                                ▼
+┌─────────────────────────────────────────────────────────────────────┐
+│            FACT-CHECK AGENT TOOL (Sub-agent)                         │
+│  ┌────────────────────────────────────────────────────────────────┐ │
+│  │ System Message:                                                │ │
+│  │ "You are a fact-checker. Verify claims by finding at least    │ │
+│  │  2 independent sources. Mark facts as verified or unverified." │ │
+│  │                                                                │ │
+│  │ Text: "Verify these findings: {{ $fromAI('findings') }}"       │ │
+│  │                                                                │ │
+│  │ Tools available:                                               │ │
+│  │ - Web Search Tool                                              │ │
+│  │ - HTTP Request Tool                                            │ │
+│  │                                                                │ │
+│  │ Agent process:                                                 │ │
+│  │ 1. Receives findings from orchestrator via $fromAI            │ │
+│  │ 2. For each finding, searches for corroborating sources       │ │
+│  │ 3. Counts independent confirmations                           │ │
+│  │ 4. Returns verified facts only                                │ │
+│  └────────────────────────────────────────────────────────────────┘ │
+│                                                                      │
+│  Output to Orchestrator:                                             │
+│  {                                                                   │
+│    "verified_facts": [                                               │
+│      {                                                               │
+│        "fact": "AI adoption up 45%",                                 │
+│        "sources": ["TechCrunch", "Forbes", "Gartner"],              │
+│        "verified": true                                              │
+│      }                                                               │
+│    ]                                                                 │
+│  }                                                                   │
+└───────────────────────────────┬─────────────────────────────────────┘
+                                │
+                                ▼
+┌─────────────────────────────────────────────────────────────────────┐
+│ STEP 3: Report Writing Phase                                        │
+│                                                                      │
+│  Orchestrator has verified facts and calls Report Writer            │
+└───────────────────────────────┬─────────────────────────────────────┘
+                                │
+                                ▼
+┌─────────────────────────────────────────────────────────────────────┐
+│            REPORT WRITER AGENT TOOL (Sub-agent)                      │
+│  ┌────────────────────────────────────────────────────────────────┐ │
+│  │ System Message:                                                │ │
+│  │ "You are a report writer. Create clear, well-structured        │ │
+│  │  reports under 1,000 words based on provided facts."           │ │
+│  │                                                                │ │
+│  │ Text: "Write a report using: {{ $fromAI('verified_facts') }}"  │ │
+│  │                                                                │ │
+│  │ Agent process:                                                 │ │
+│  │ 1. Receives verified facts via $fromAI                        │ │
+│  │ 2. Structures information logically                           │ │
+│  │ 3. Writes clear, concise report                               │ │
+│  │ 4. Ensures word count under 1,000                             │ │
+│  │ 5. Returns formatted report                                    │ │
+│  └────────────────────────────────────────────────────────────────┘ │
+│                                                                      │
+│  Output to Orchestrator:                                             │
+│  "# AI Trends Report\n\n## Key Findings\n\n1. AI adoption..."       │
+└───────────────────────────────┬─────────────────────────────────────┘
+                                │
+                                ▼
+┌─────────────────────────────────────────────────────────────────────┐
+│              ORCHESTRATOR FINAL RESPONSE                             │
+│  ┌────────────────────────────────────────────────────────────────┐ │
+│  │ Returns the complete report to the user                        │ │
+│  │                                                                │ │
+│  │ Output: "# AI Trends Report\n\n## Key Findings..."             │ │
+│  └────────────────────────────────────────────────────────────────┘ │
+└─────────────────────────────────────────────────────────────────────┘
+```
+
+### Connection Pattern
+
+```
+Connections:
+  OpenAI Chat Model → Orchestrator Agent [ai_languageModel]
+
+  Research Agent Tool → Orchestrator Agent [ai_tool]
+  Fact-Check Agent Tool → Orchestrator Agent [ai_tool]
+  Report Writer Agent Tool → Orchestrator Agent [ai_tool]
+
+  Each sub-agent has its own:
+    OpenAI Chat Model → Sub-agent [ai_languageModel]
+    Tools → Sub-agent [ai_tool] (Web Search, HTTP, etc.)
+```
+
+### Data Flow Summary
+
+1. **User Request** → Orchestrator Agent
+2. **Orchestrator** → Calls Research Agent Tool with topic
+3. **Research Agent** → Gathers information, returns findings
+4. **Orchestrator** → Calls Fact-Check Agent Tool with findings
+5. **Fact-Check Agent** → Verifies facts, returns verified data
+6. **Orchestrator** → Calls Report Writer Agent Tool with verified facts
+7. **Report Writer Agent** → Creates report, returns formatted text
+8. **Orchestrator** → Returns final report to user
+
+### Key Prompts Used
+
+- **Orchestrator System Message**: Defines workflow and coordination logic
+- **Sub-agent System Messages**: Define each agent's specialty and role
+- **$fromAI Expressions**: Pass dynamic data between agents
+
+---
+
+## LangChain Agent Execution Pipeline
+
+**Purpose**: Executes a single LangChain agent with tools, memory, and reasoning cycles.
+
+**Location**: `packages/@n8n/nodes-langchain/nodes/agents/Agent/`
+
+**Key Components**:
+- Agent (ReAct, Tools, Conversational, etc.)
+- Language Model
+- Tools
+- Memory (optional)
+- Agent Executor
+
+### Pipeline Flow (ReAct Agent Example)
+
+```
+┌─────────────────────────────────────────────────────────────────────┐
+│                      USER INPUT                                      │
+│  "What's the weather in Paris and convert 20°C to Fahrenheit?"      │
+└───────────────────────────────┬─────────────────────────────────────┘
+                                │
+                                ▼
+┌─────────────────────────────────────────────────────────────────────┐
+│              AGENT INITIALIZATION                                    │
+│  ┌────────────────────────────────────────────────────────────────┐ │
+│  │ Agent Type: ReAct Agent                                        │ │
+│  │                                                                │ │
+│  │ System Prompt:                                                 │ │
+│  │ "Answer the following questions as best you can. You have     │ │
+│  │  access to the following tools:"                               │ │
+│  │                                                                │ │
+│  │ Available Tools:                                               │ │
+│  │ - Weather Tool: Get weather for a location                    │ │
+│  │ - Calculator Tool: Perform calculations                        │ │
+│  │                                                                │ │
+│  │ Memory: Window Buffer Memory (last 5 exchanges)                │ │
+│  └────────────────────────────────────────────────────────────────┘ │
+└───────────────────────────────┬─────────────────────────────────────┘
+                                │
+                                ▼
+┌─────────────────────────────────────────────────────────────────────┐
+│                 REASONING CYCLE 1                                    │
+│  ┌────────────────────────────────────────────────────────────────┐ │
+│  │ LLM receives:                                                  │ │
+│  │ - System prompt with tool descriptions                         │ │
+│  │ - User input                                                   │ │
+│  │ - Memory context (if any)                                      │ │
+│  │                                                                │ │
+│  │ LLM generates:                                                 │ │
+│  │ {                                                              │ │
+│  │   "thought": "I need to get weather for Paris first",         │ │
+│  │   "action": "Weather Tool",                                    │ │
+│  │   "action_input": "Paris"                                      │ │
+│  │ }                                                              │ │
+│  └────────────────────────────────────────────────────────────────┘ │
+└───────────────────────────────┬─────────────────────────────────────┘
+                                │
+                                ▼
+┌─────────────────────────────────────────────────────────────────────┐
+│                TOOL EXECUTION 1                                      │
+│  ┌────────────────────────────────────────────────────────────────┐ │
+│  │ Execute: Weather Tool("Paris")                                 │ │
+│  │                                                                │ │
+│  │ Tool calls external weather API                                │ │
+│  │                                                                │ │
+│  │ Returns: "The weather in Paris is 20°C, partly cloudy"         │ │
+│  └────────────────────────────────────────────────────────────────┘ │
+└───────────────────────────────┬─────────────────────────────────────┘
+                                │
+                                ▼
+┌─────────────────────────────────────────────────────────────────────┐
+│                 REASONING CYCLE 2                                    │
+│  ┌────────────────────────────────────────────────────────────────┐ │
+│  │ LLM receives:                                                  │ │
+│  │ - Previous thought and action                                  │ │
+│  │ - Tool result: "The weather in Paris is 20°C, partly cloudy"   │ │
+│  │                                                                │ │
+│  │ Agent scratchpad (history):                                    │ │
+│  │ Thought: I need to get weather for Paris first                 │ │
+│  │ Action: Weather Tool                                           │ │
+│  │ Action Input: Paris                                            │ │
+│  │ Observation: The weather in Paris is 20°C, partly cloudy       │ │
+│  │                                                                │ │
+│  │ LLM generates:                                                 │ │
+│  │ {                                                              │ │
+│  │   "thought": "Now I need to convert 20°C to Fahrenheit",       │ │
+│  │   "action": "Calculator Tool",                                 │ │
+│  │   "action_input": "20 * 9/5 + 32"                              │ │
+│  │ }                                                              │ │
+│  └────────────────────────────────────────────────────────────────┘ │
+└───────────────────────────────┬─────────────────────────────────────┘
+                                │
+                                ▼
+┌─────────────────────────────────────────────────────────────────────┐
+│                TOOL EXECUTION 2                                      │
+│  ┌────────────────────────────────────────────────────────────────┐ │
+│  │ Execute: Calculator Tool("20 * 9/5 + 32")                      │ │
+│  │                                                                │ │
+│  │ Calculator performs math                                       │ │
+│  │                                                                │ │
+│  │ Returns: "68"                                                  │ │
+│  └────────────────────────────────────────────────────────────────┘ │
+└───────────────────────────────┬─────────────────────────────────────┘
+                                │
+                                ▼
+┌─────────────────────────────────────────────────────────────────────┐
+│                 REASONING CYCLE 3 (Final)                            │
+│  ┌────────────────────────────────────────────────────────────────┐ │
+│  │ LLM receives:                                                  │ │
+│  │ - All previous thoughts, actions, and observations             │ │
+│  │ - Latest tool result: "68"                                     │ │
+│  │                                                                │ │
+│  │ Agent scratchpad (full history):                               │ │
+│  │ Thought: I need to get weather for Paris first                 │ │
+│  │ Action: Weather Tool                                           │ │
+│  │ Observation: The weather in Paris is 20°C, partly cloudy       │ │
+│  │ Thought: Now I need to convert 20°C to Fahrenheit              │ │
+│  │ Action: Calculator Tool                                        │ │
+│  │ Observation: 68                                                │ │
+│  │                                                                │ │
+│  │ LLM generates:                                                 │ │
+│  │ {                                                              │ │
+│  │   "thought": "I now have all the information needed",          │ │
+│  │   "final_answer": "The weather in Paris is 20°C (68°F),        │ │
+│  │                    partly cloudy."                             │ │
+│  │ }                                                              │ │
+│  └────────────────────────────────────────────────────────────────┘ │
+└───────────────────────────────┬─────────────────────────────────────┘
+                                │
+                                ▼
+┌─────────────────────────────────────────────────────────────────────┐
+│                MEMORY UPDATE (Optional)                              │
+│  ┌────────────────────────────────────────────────────────────────┐ │
+│  │ Store conversation in memory:                                  │ │
+│  │ - User: "What's the weather in Paris and convert..."           │ │
+│  │ - Assistant: "The weather in Paris is 20°C (68°F)..."          │ │
+│  │                                                                │ │
+│  │ Memory type: Window Buffer (keeps last 5 exchanges)            │ │
+│  └────────────────────────────────────────────────────────────────┘ │
+└───────────────────────────────┬─────────────────────────────────────┘
+                                │
+                                ▼
+┌─────────────────────────────────────────────────────────────────────┐
+│                    FINAL OUTPUT                                      │
+│  "The weather in Paris is 20°C (68°F), partly cloudy."              │
+└─────────────────────────────────────────────────────────────────────┘
+```
+
+### Data Flow Summary
+
+1. **User Input** → Agent initialization
+2. **Agent** → Generates thought and selects action/tool
+3. **Tool Execution** → Executes tool, returns observation
+4. **Agent** → Receives observation, updates scratchpad
+5. **Repeat cycles** → Until agent decides to give final answer
+6. **Memory Update** → Stores conversation (optional)
+7. **Final Output** → Returns answer to user
+
+### Key Prompts Used
+
+- **ReAct Prefix**: "Answer the following questions as best you can. You have access to the following tools:"
+- **ReAct Suffix**: "Begin! Question: {input} Thought:{agent_scratchpad}"
+- **Conversational Agent System Message**: Defines assistant personality and capabilities
+- **SQL Agent Prefix**: Specialized prompt for database interactions
+
+---
+
